@@ -7,5 +7,7 @@ _dryrun_out/
 pilot_results/
 stage15_results/
 stage15_smoke/
+stage2_batch*_results/
+stage2_smoke/
 kaggle_pack/
 output_results/

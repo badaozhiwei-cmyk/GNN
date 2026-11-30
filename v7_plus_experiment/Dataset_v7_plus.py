@@ -143,20 +143,15 @@ def build_mapped_1403_loro_split(
     return tr, va, te
 
 
-def build_clean_b1_split(
-    root: Path,
+def _build_clean_anion_ood_split(
+    sp_path: Path,
     meta_2739: pd.DataFrame,
+    label: str,
     val_anion_frac: float = 0.20,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Preserve exact 513 Fam-2 test rows from split_B1_Fam2_Fluorosulfonate.npz,
-    and re-split train+val (2226 rows) with GroupShuffleSplit(groups=anion) so val anions
-    are strictly disjoint from train anions (no anion leakage into early stopping).
-    """
-    sp_path = root / "splits_anion_ood" / "split_B1_Fam2_Fluorosulfonate.npz"
     if not sp_path.is_file():
-        raise FileNotFoundError(f"Missing B1 split: {sp_path}")
+        raise FileNotFoundError(f"Missing {label} split: {sp_path}")
     z = np.load(sp_path, allow_pickle=True)
     orig_tr = z["train"].astype(np.int64)
     orig_va = z["val"].astype(np.int64)
@@ -173,10 +168,125 @@ def build_clean_b1_split(
     tr_a = set(meta_2739.iloc[tr]["anion"].astype(str))
     va_a = set(meta_2739.iloc[va]["anion"].astype(str))
     te_a = set(meta_2739.iloc[te]["anion"].astype(str))
-    assert tr_a.isdisjoint(te_a) and va_a.isdisjoint(te_a), "Test anion family leaked into train/val"
-    assert tr_a.isdisjoint(va_a), f"Train/val anion overlap in Clean-B1: {tr_a & va_a}"
-    _verify_state_disjoint(meta_2739, tr, va, te, label="Clean-B1")
+    assert tr_a.isdisjoint(te_a) and va_a.isdisjoint(te_a), f"{label}: test anion family leaked into train/val"
+    assert tr_a.isdisjoint(va_a), f"Train/val anion overlap in {label}: {tr_a & va_a}"
+    _verify_state_disjoint(meta_2739, tr, va, te, label=label)
     return tr, va, te
+
+
+def build_clean_b1_split(
+    root: Path,
+    meta_2739: pd.DataFrame,
+    val_anion_frac: float = 0.20,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Preserve exact 513 Fam-2 test rows and re-split train+val with anion-disjoint GroupShuffleSplit."""
+    return _build_clean_anion_ood_split(
+        root / "splits_anion_ood" / "split_B1_Fam2_Fluorosulfonate.npz",
+        meta_2739,
+        label="Clean-B1",
+        val_anion_frac=val_anion_frac,
+        seed=seed,
+    )
+
+
+def build_clean_b2_split(
+    root: Path,
+    meta_2739: pd.DataFrame,
+    val_anion_frac: float = 0.20,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Preserve exact 598 Fam-3 test rows and re-split train+val with anion-disjoint GroupShuffleSplit."""
+    return _build_clean_anion_ood_split(
+        root / "splits_anion_ood" / "split_B2_Fam3_InorganicFluoride.npz",
+        meta_2739,
+        label="Clean-B2",
+        val_anion_frac=val_anion_frac,
+        seed=seed,
+    )
+
+
+def build_clean_l2_split(
+    root: Path,
+    meta_2739: pd.DataFrame,
+    val_pair_frac: float = 0.15,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Preserve exact 374 L2 test rows and re-split train+val with (cation, anion) pair-disjoint GroupShuffleSplit."""
+    sp_path = root / "splits" / "L2_controlled_composite.npz"
+    if not sp_path.is_file():
+        raise FileNotFoundError(f"Missing L2 split: {sp_path}")
+    z = np.load(sp_path, allow_pickle=True)
+    orig_tr = z["train"].astype(np.int64)
+    orig_va = z["val"].astype(np.int64)
+    te = z["test"].astype(np.int64)
+
+    pool = np.concatenate([orig_tr, orig_va])
+    pool_pairs = (
+        meta_2739.iloc[pool]["cation"].astype(str) + "||" + meta_2739.iloc[pool]["anion"].astype(str)
+    ).to_numpy()
+    gss = GroupShuffleSplit(n_splits=1, test_size=val_pair_frac, random_state=seed)
+    tr_pos, va_pos = next(gss.split(pool, groups=pool_pairs))
+    tr = pool[tr_pos]
+    va = pool[va_pos]
+
+    _verify_disjoint_indices(tr, va, te, expected_total=len(meta_2739))
+    tr_p = set(zip(meta_2739.iloc[tr]["cation"].astype(str), meta_2739.iloc[tr]["anion"].astype(str)))
+    va_p = set(zip(meta_2739.iloc[va]["cation"].astype(str), meta_2739.iloc[va]["anion"].astype(str)))
+    te_p = set(zip(meta_2739.iloc[te]["cation"].astype(str), meta_2739.iloc[te]["anion"].astype(str)))
+    assert tr_p.isdisjoint(te_p) and va_p.isdisjoint(te_p), "Clean-L2: test IL pairs leaked into train/val"
+    assert tr_p.isdisjoint(va_p), f"Train/val IL pair overlap in Clean-L2: {len(tr_p & va_p)}"
+    _verify_state_disjoint(meta_2739, tr, va, te, label="Clean-L2")
+    return tr, va, te
+
+
+def build_2739_loro_split(
+    target_ref: str,
+    meta_2739: pd.DataFrame,
+    val_ref_frac: float = 0.20,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Full 2,739 HFC LORO split with refrigerant-disjoint train/val early stopping."""
+    refs = meta_2739["refrigerant"].astype(str).to_numpy()
+    te = np.where(refs == target_ref)[0].astype(np.int64)
+    pool = np.where(refs != target_ref)[0].astype(np.int64)
+    assert len(te) > 0, f"No rows found for refrigerant '{target_ref}' in HFC-2739"
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=val_ref_frac, random_state=seed)
+    tr_pos, va_pos = next(gss.split(pool, groups=refs[pool]))
+    tr = pool[tr_pos]
+    va = pool[va_pos]
+
+    _verify_disjoint_indices(tr, va, te, expected_total=len(meta_2739))
+    assert set(refs[tr]).isdisjoint(set(refs[va]))
+    assert target_ref not in set(refs[tr]) and target_ref not in set(refs[va])
+    _verify_state_disjoint(meta_2739, tr, va, te, label=f"LORO2739-{target_ref}")
+    return tr, va, te
+
+
+def build_all_hfc_split(
+    meta_4444: pd.DataFrame,
+    val_frac: float = 0.10,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Split HFC-2739 (Table S3) into train/val by (cation, anion, refrigerant) and return (tr, va, hfo_idx, stage2_idx)."""
+    hfc_idx = np.where(meta_4444["sheet"].astype(str) == "Table S3. VLE HFCs")[0].astype(np.int64)
+    hfo_idx = np.where(meta_4444["sheet"].astype(str) == "Table S4. VLE HFOs")[0].astype(np.int64)
+    s2_idx = np.where(meta_4444["sheet"].astype(str) == "Table S5. VLE Other")[0].astype(np.int64)
+    assert len(hfc_idx) == 2739 and len(hfo_idx) == 1106 and len(s2_idx) == 599
+
+    groups = (
+        meta_4444.iloc[hfc_idx]["cation"].astype(str)
+        + "||" + meta_4444.iloc[hfc_idx]["anion"].astype(str)
+        + "||" + meta_4444.iloc[hfc_idx]["refrigerant"].astype(str)
+    ).to_numpy()
+    gss = GroupShuffleSplit(n_splits=1, test_size=val_frac, random_state=seed)
+    tr_pos, va_pos = next(gss.split(hfc_idx, groups=groups))
+    tr = hfc_idx[tr_pos]
+    va = hfc_idx[va_pos]
+
+    _verify_state_disjoint(meta_4444, tr, va, np.concatenate([hfo_idx, s2_idx]), label="All-HFC")
+    return tr, va, hfo_idx, s2_idx
 
 
 def _verify_disjoint_indices(tr: np.ndarray, va: np.ndarray, te: np.ndarray, expected_total: int) -> None:
