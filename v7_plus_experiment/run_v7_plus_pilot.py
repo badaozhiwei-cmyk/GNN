@@ -29,7 +29,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from torch.optim.lr_scheduler import CosineAnnealingLR
+from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -207,6 +207,107 @@ PILOT_CONFIGS = {
         "weight_decay": 1e-4,
         "grad_clip": 1.0,
     },
+    # ---- Stage 1.5 Finals (F1..F4): Stabilized LR + Warmup + Min-Epoch + ModDrop Sweep ----
+    "F1_Shared1p26M_Rat1P_LR5e4_MD15": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": False,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.15,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
+    "F2_Shared1p26M_Rat1P_LR5e4_MD30": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": False,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.30,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
+    "F3_Shared1p26M_Rat1P_LR5e4_MD40": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": False,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.40,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
+    "F4_Slim429k_Rat1P_LR5e4_MD25": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": True,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.25,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
 }
 
 
@@ -378,14 +479,29 @@ def run_single(
     model = IL_GAT_v7_Plus(model_args).to(device)
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=cfg["weight_decay"])
-    scheduler = CosineAnnealingLR(optimizer, T_max=args.epoch, eta_min=1e-5)
+    eff_lr = float(cfg.get("lr", args.lr))
+    eff_warmup = int(cfg.get("warmup_epochs", getattr(args, "warmup_epochs", 0)))
+    eff_min_ep = int(cfg.get("min_epoch", getattr(args, "min_epoch", 0)))
+    eff_min_ep = min(max(eff_min_ep, 0), args.epoch)
+    eff_warmup = min(max(eff_warmup, 0), max(0, args.epoch - 1))
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=eff_lr, weight_decay=cfg["weight_decay"])
+    if eff_warmup > 0:
+        warmup_sched = LinearLR(optimizer, start_factor=0.1, end_factor=1.0, total_iters=eff_warmup)
+        cosine_sched = CosineAnnealingLR(optimizer, T_max=max(1, args.epoch - eff_warmup), eta_min=1e-5)
+        scheduler = SequentialLR(optimizer, schedulers=[warmup_sched, cosine_sched], milestones=[eff_warmup])
+    else:
+        scheduler = CosineAnnealingLR(optimizer, T_max=args.epoch, eta_min=1e-5)
     criterion = nn.HuberLoss(delta=0.05)
 
     best_val_loss = float("inf")
     best_train_loss = float("inf")
     best_weights = None
     best_epoch = 0
+    fallback_val_loss = float("inf")
+    fallback_train_loss = float("inf")
+    fallback_weights = None
+    fallback_epoch = 0
     patience_counter = 0
     t_start = time.time()
 
@@ -419,25 +535,38 @@ def run_single(
         val_m, _ = evaluate_with_reliance(model, va_loader, criterion, device, meta_va, compute_reliance=False)
         val_loss = val_m["loss"]
 
-        if np.isfinite(val_loss) and val_loss < best_val_loss:
-            best_val_loss = val_loss
-            best_train_loss = tr_loss
-            best_epoch = ep
-            best_weights = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            patience_counter = 0
-        else:
-            patience_counter += 1
+        if np.isfinite(val_loss) and val_loss < fallback_val_loss:
+            fallback_val_loss = val_loss
+            fallback_train_loss = tr_loss
+            fallback_epoch = ep
+            fallback_weights = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
-        if ep == 1 or ep % 10 == 0 or patience_counter >= args.patience or ep == args.epoch:
+        if ep >= eff_min_ep:
+            if np.isfinite(val_loss) and val_loss < best_val_loss:
+                best_val_loss = val_loss
+                best_train_loss = tr_loss
+                best_epoch = ep
+                best_weights = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                patience_counter = 0
+            else:
+                patience_counter += 1
+
+        if ep == 1 or ep % 10 == 0 or (ep >= eff_min_ep and patience_counter >= args.patience) or ep == args.epoch:
             elapsed = time.time() - t_start
+            cur_lr = optimizer.param_groups[0]["lr"]
             print(
                 f"  [{task_name} | {cfg_name} | s{seed}] ep={ep:03d}/{args.epoch} ({elapsed:.1f}s) "
-                f"tr_loss={tr_loss:.5f} val_loss={val_loss:.5f} val_MAE={val_m['mae_raw']:.4f}"
+                f"lr={cur_lr:.2e} tr_loss={tr_loss:.5f} val_loss={val_loss:.5f} val_MAE={val_m['mae_raw']:.4f}"
             )
-        if patience_counter >= args.patience:
+        if ep >= eff_min_ep and patience_counter >= args.patience:
             break
 
     total_sec = time.time() - t_start
+    if best_weights is None:
+        best_weights = fallback_weights
+        best_val_loss = fallback_val_loss
+        best_train_loss = fallback_train_loss
+        best_epoch = fallback_epoch
     if best_weights is None:
         raise RuntimeError(f"No valid checkpoint for {task_name}/{cfg_name}/seed{seed}")
 
@@ -499,6 +628,8 @@ def main():
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--warmup_epochs", type=int, default=0)
+    parser.add_argument("--min_epoch", type=int, default=0)
     parser.add_argument("--num_threads", type=int, default=4)
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--resume", action="store_true", help="Skip already completed task/config/seed manifests")
@@ -578,7 +709,7 @@ def generate_pilot_summary(df: pd.DataFrame, out_base: Path) -> None:
     metric_cols = [
         c for c in [
             "test_mae_raw", "test_r2_raw", "test_mae_clip", "test_r2_clip",
-            "test_bias_raw", "val_mae_raw", "train_val_loss_gap",
+            "test_bias_raw", "val_mae_raw", "train_val_loss_gap", "best_epoch",
             "viol_lt0", "viol_gt1", "graph_reliance_ratio", "dy_graph_mean", "dy_desc_mean",
             "low_P_lt_0.2_mae_raw", "mid_P_0.2_0.6_mae_raw", "high_P_ge_0.6_mae_raw",
             "high_P_ge_0.6_bias_raw", "high_P_ge_0.6_viol_gt1",
@@ -602,17 +733,19 @@ def generate_pilot_summary(df: pd.DataFrame, out_base: Path) -> None:
                 continue
             r[f"{col}_mean"] = float(np.mean(vals))
             r[f"{col}_std"] = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+        if "best_epoch" in grp.columns:
+            r["best_epoch_min"] = int(grp["best_epoch"].min())
         rows.append(r)
 
     sum_df = pd.DataFrame(rows)
     sum_df.to_csv(out_base / "pilot_summary_mean_sd.csv", index=False)
 
-    md_lines = ["# V7-Plus Stage 1 Pilot Summary (Mean across Seeds)\n"]
+    md_lines = ["# V7-Plus Pilot / Finals Summary (Mean across Seeds)\n"]
     for task, tdf in sum_df.groupby("task", sort=False):
         md_lines.append(f"## {task}\n")
         cols = [
-            "config", "n_params", "test_mae_raw_mean", "test_r2_raw_mean",
-            "test_mae_clip_mean", "viol_lt0_mean", "viol_gt1_mean",
+            "config", "n_params", "test_mae_raw_mean", "test_mae_raw_std", "test_r2_raw_mean",
+            "best_epoch_min", "viol_lt0_mean", "viol_gt1_mean",
             "train_val_loss_gap_mean", "graph_reliance_ratio_mean",
         ]
         if task == "LORO-R32":

@@ -5,5 +5,7 @@ __pycache__/
 pilot_smoke/
 _dryrun_out/
 pilot_results/
+stage15_results/
+stage15_smoke/
 kaggle_pack/
 output_results/
