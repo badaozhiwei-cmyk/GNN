@@ -42,7 +42,7 @@ def ensure_pyg():
 
 def main():
     parser = argparse.ArgumentParser(description="Kaggle GPU Orchestrator for V7-Plus Stage 2")
-    parser.add_argument("--batch", choices=["2A", "2B_F4", "2B_2739", "custom"], default="2A")
+    parser.add_argument("--batch", choices=["2A", "2B_probe", "2B_F0", "2B_F4", "2B_2739", "custom"], default="2A")
     parser.add_argument("--tasks", type=str, default="")
     parser.add_argument("--configs", type=str, default="")
     parser.add_argument("--seeds", type=str, default="42,43,44,45,46")

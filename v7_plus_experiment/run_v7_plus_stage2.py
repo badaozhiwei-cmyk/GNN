@@ -283,7 +283,7 @@ def generate_stage2_summary(df: pd.DataFrame, out_base: Path) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description="Stage 2 Full-Scale Evaluation Runner for V7-Plus")
-    parser.add_argument("--batch", choices=["2A", "2B_F4", "2B_2739", "custom"], default="2A")
+    parser.add_argument("--batch", choices=["2A", "2B_probe", "2B_F0", "2B_F4", "2B_2739", "custom"], default="2A")
     parser.add_argument("--tasks", type=str, default="")
     parser.add_argument("--configs", type=str, default="")
     parser.add_argument("--seeds", type=str, default="42,43,44,45,46")
@@ -302,6 +302,12 @@ def main():
     if args.batch == "2A":
         default_tasks = LORO_1403_TASKS + ["Clean-B1", "Clean-B2", "Clean-L2", "All-HFC"]
         default_configs = ["F1_Shared1p26M_Rat1P_LR5e4_MD15"]
+    elif args.batch == "2B_probe":
+        default_tasks = ["All-HFC"]
+        default_configs = ["F0_Shared1p26M_Rat1P_LR5e4_MD00", "F4_Slim429k_Rat1P_LR5e4_MD25"]
+    elif args.batch == "2B_F0":
+        default_tasks = LORO_1403_TASKS + ["All-HFC"]
+        default_configs = ["F0_Shared1p26M_Rat1P_LR5e4_MD00"]
     elif args.batch == "2B_F4":
         default_tasks = LORO_1403_TASKS + ["All-HFC"]
         default_configs = ["F4_Slim429k_Rat1P_LR5e4_MD25"]
