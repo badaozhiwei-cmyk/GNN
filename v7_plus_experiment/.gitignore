@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.pth
+*.zip
+pilot_smoke/
+_dryrun_out/
+pilot_results/
+kaggle_pack/
+output_results/
