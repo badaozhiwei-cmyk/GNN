@@ -270,20 +270,39 @@ class IL_GAT_v7_Plus(nn.Module):
         h_mol = h_updated.view(B, 3, self.hidden_dim)
         return h_mol[:, 0, :], h_mol[:, 1, :], h_mol[:, 2, :]
 
+    def embed_all_components(self, batch_data: dict):
+        h_cat, e_cat = self._embed_graph(batch_data["cat"], mol_type_idx=0)
+        h_ani, e_ani = self._embed_graph(batch_data["ani"], mol_type_idx=1)
+        h_ref, e_ref = self._embed_graph(batch_data["ref"], mol_type_idx=2)
+        return (h_cat, h_ani, h_ref), (e_cat, e_ani, e_ref)
+
+    def _encode_with_embeds(self, data, h: torch.Tensor, e: torch.Tensor, mol_type_idx: int) -> torch.Tensor:
+        enc = self.ref_encoder if (mol_type_idx == 2 and self.ref_encoder is not None) else self.il_encoder
+        return enc(h, data.edge_index, e, data.batch)
+
     def forward(
         self,
         batch_data: dict,
         override_mask_desc: float | None = None,
         override_zero_graph: bool = False,
         return_attention: bool = False,
+        override_atom_embeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+        override_edge_embeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         state = batch_data["state"]
         desc = batch_data["desc"]
         B = state.size(0)
 
-        h_cat = self._encode_component(batch_data["cat"], mol_type_idx=0)
-        h_ani = self._encode_component(batch_data["ani"], mol_type_idx=1)
-        h_ref = self._encode_component(batch_data["ref"], mol_type_idx=2)
+        if override_atom_embeds is not None and override_edge_embeds is not None:
+            h_c0, h_a0, h_r0 = override_atom_embeds
+            e_c, e_a, e_r = override_edge_embeds
+            h_cat = self._encode_with_embeds(batch_data["cat"], h_c0, e_c, mol_type_idx=0)
+            h_ani = self._encode_with_embeds(batch_data["ani"], h_a0, e_a, mol_type_idx=1)
+            h_ref = self._encode_with_embeds(batch_data["ref"], h_r0, e_r, mol_type_idx=2)
+        else:
+            h_cat = self._encode_component(batch_data["cat"], mol_type_idx=0)
+            h_ani = self._encode_component(batch_data["ani"], mol_type_idx=1)
+            h_ref = self._encode_component(batch_data["ref"], mol_type_idx=2)
 
         h_cat_p, h_ani_p, h_ref_p = self._build_interaction_graph(
             h_cat, h_ani, h_ref, return_attention=return_attention

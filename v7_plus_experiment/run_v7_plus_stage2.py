@@ -211,6 +211,7 @@ def compute_ensemble_metrics(out_base: Path, task_name: str, cfg_name: str, seed
         "ens_mae_raw": float(mean_absolute_error(yt, yp)),
         "ens_r2_raw": float(r2_score(yt, yp)) if len(yt) > 1 and np.var(yt) > 1e-12 else float("nan"),
         "ens_mae_clip": float(mean_absolute_error(yt, yp_c)),
+        "ens_r2_clip": float(r2_score(yt, yp_c)) if len(yt) > 1 and np.var(yt) > 1e-12 else float("nan"),
         "ens_viol": int(np.sum((yp < 0.0) | (yp > 1.0))),
     }
 

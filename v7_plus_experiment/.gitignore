@@ -9,5 +9,7 @@ stage15_results/
 stage15_smoke/
 stage2_batch*_results/
 stage2_smoke/
+clean_c1_xai_results/
+clean_c1_smoke/
 kaggle_pack/
 output_results/

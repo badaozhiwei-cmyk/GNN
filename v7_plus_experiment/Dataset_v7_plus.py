@@ -206,6 +206,38 @@ def build_clean_b2_split(
     )
 
 
+PHOSPHONIUM_CATIONS = ("[P66614]", "[P44414]", "[P4441]", "[P4442]")
+
+
+def build_clean_c1_split(
+    meta_2739: pd.DataFrame,
+    val_cation_frac: float = 0.20,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Hold out all 4 phosphonium cations ([P66614], [P44414], [P4441], [P4442], 384 rows total)
+    as the Cation-OOD test set, and split the remaining 13 N-based cations (2,355 rows) with
+    GroupShuffleSplit(groups=cation) so train/val/test have strictly disjoint cations.
+    """
+    cations = meta_2739["cation"].astype(str).to_numpy()
+    is_p = np.isin(cations, PHOSPHONIUM_CATIONS)
+    te = np.where(is_p)[0].astype(np.int64)
+    pool = np.where(~is_p)[0].astype(np.int64)
+    assert len(te) == 384, f"Expected 384 phosphonium rows in Clean-C1, got {len(te)}"
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=val_cation_frac, random_state=seed)
+    tr_pos, va_pos = next(gss.split(pool, groups=cations[pool]))
+    tr = pool[tr_pos]
+    va = pool[va_pos]
+
+    _verify_disjoint_indices(tr, va, te, expected_total=len(meta_2739))
+    tr_c, va_c, te_c = set(cations[tr]), set(cations[va]), set(cations[te])
+    assert tr_c.isdisjoint(te_c) and va_c.isdisjoint(te_c), "Clean-C1: test cation leaked into train/val"
+    assert tr_c.isdisjoint(va_c), f"Train/val cation overlap in Clean-C1: {tr_c & va_c}"
+    _verify_state_disjoint(meta_2739, tr, va, te, label="Clean-C1")
+    return tr, va, te
+
+
 def build_clean_l2_split(
     root: Path,
     meta_2739: pd.DataFrame,
