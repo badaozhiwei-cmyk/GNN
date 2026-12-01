@@ -49,23 +49,64 @@ def _make_norm(norm_type: str, dim: int) -> nn.Module:
     raise ValueError(f"Unknown norm_type='{norm_type}'")
 
 
+def _make_act(act_type: str) -> nn.Module:
+    if act_type == "relu":
+        return nn.ReLU()
+    if act_type == "silu":
+        return nn.SiLU()
+    raise ValueError(f"Unknown act_type='{act_type}'")
+
+
 class _MolGATStack(nn.Module):
     """Configurable 3-layer GATv2 intramolecular encoder + global mean pooling."""
 
-    def __init__(self, in_dim: int, dims: tuple[int, int, int], heads: int, concat: bool, edge_dim: int, dropout_rate: float):
+    def __init__(
+        self,
+        in_dim: int,
+        dims: tuple[int, int, int],
+        heads: int,
+        concat: bool,
+        edge_dim: int,
+        dropout_rate: float,
+        act_type: str = "relu",
+        norm_type: str = "none",
+        use_residual: bool = False,
+    ):
         super().__init__()
         d1, d2, d3 = dims
         self.l1 = _make_gatv2_layer(in_dim, d1, heads=heads, concat=concat, edge_dim=edge_dim)
         self.l2 = _make_gatv2_layer(d1, d2, heads=heads, concat=concat, edge_dim=edge_dim)
         self.l3 = _make_gatv2_layer(d2, d3, heads=heads, concat=concat, edge_dim=edge_dim)
-        self.act = nn.ReLU()
+        self.act = _make_act(act_type)
         self.dropout = nn.Dropout(p=dropout_rate)
+        self.use_residual = use_residual
+
+        if norm_type == "layernorm":
+            self.norm1 = nn.LayerNorm(d1)
+            self.norm2 = nn.LayerNorm(d2)
+            self.norm3 = nn.LayerNorm(d3)
+        elif norm_type == "none":
+            self.norm1 = nn.Identity()
+            self.norm2 = nn.Identity()
+            self.norm3 = nn.Identity()
+        else:
+            raise ValueError(f"Unknown mol norm_type='{norm_type}'")
+
+        if use_residual:
+            self.res1 = nn.Identity() if in_dim == d1 else nn.Linear(in_dim, d1)
+            self.res2 = nn.Identity() if d1 == d2 else nn.Linear(d1, d2)
+            self.res3 = nn.Identity() if d2 == d3 else nn.Linear(d2, d3)
+        else:
+            self.res1 = self.res2 = self.res3 = None
 
     def forward(self, h: torch.Tensor, edge_index: torch.Tensor, e: torch.Tensor, batch: torch.Tensor) -> torch.Tensor:
-        x = self.dropout(self.act(self.l1(h, edge_index, edge_attr=e)))
-        x = self.dropout(self.act(self.l2(x, edge_index, edge_attr=e)))
-        x = self.dropout(self.act(self.l3(x, edge_index, edge_attr=e)))
-        return global_mean_pool(x, batch)
+        x1 = self.dropout(self.act(self.l1(h, edge_index, edge_attr=e)))
+        x1 = self.norm1(self.res1(h) + x1) if self.use_residual else self.norm1(x1)
+        x2 = self.dropout(self.act(self.l2(x1, edge_index, edge_attr=e)))
+        x2 = self.norm2(self.res2(x1) + x2) if self.use_residual else self.norm2(x2)
+        x3 = self.dropout(self.act(self.l3(x2, edge_index, edge_attr=e)))
+        x3 = self.norm3(self.res3(x2) + x3) if self.use_residual else self.norm3(x3)
+        return global_mean_pool(x3, batch)
 
 
 class IL_GAT_v7_Plus(nn.Module):
@@ -95,6 +136,10 @@ class IL_GAT_v7_Plus(nn.Module):
         self.head_type = str(self.args.get("head_type", "rational_1p"))  # 'affine', 'henry', 'rational_1p', 'res_physics'
         self.use_sigmoid = bool(self.args.get("use_sigmoid", False))
         self.inter_add_self_loops = bool(self.args.get("inter_add_self_loops", False))
+        self.mol_act = str(self.args.get("mol_act", "relu"))
+        self.mol_norm = str(self.args.get("mol_norm", "none"))
+        self.mol_residual = bool(self.args.get("mol_residual", False))
+        self.inter_act = str(self.args.get("inter_act", "relu"))
 
         # ── 1. Atom, Bond & Component Identity Embeddings ──
         self.x_embedding1 = nn.Embedding(NUM_ATOM_TYPE, self.emb_dim)
@@ -114,16 +159,18 @@ class IL_GAT_v7_Plus(nn.Module):
 
         # ── 2. Intramolecular Encoders ──
         self.il_encoder = _MolGATStack(
-            self.emb_dim, self.enc_dims, self.heads, self.concat, self.emb_dim, self.dropout_rate
+            self.emb_dim, self.enc_dims, self.heads, self.concat, self.emb_dim, self.dropout_rate,
+            act_type=self.mol_act, norm_type=self.mol_norm, use_residual=self.mol_residual,
         )
         if not self.share_encoder:
             self.ref_encoder = _MolGATStack(
-                self.emb_dim, self.enc_dims, self.heads, self.concat, self.emb_dim, self.dropout_rate
+                self.emb_dim, self.enc_dims, self.heads, self.concat, self.emb_dim, self.dropout_rate,
+                act_type=self.mol_act, norm_type=self.mol_norm, use_residual=self.mol_residual,
             )
         else:
             self.ref_encoder = None
 
-        self.act = nn.ReLU()
+        self.act = _make_act(self.inter_act)
 
         # ── 3. SolvGNN-Style 3-Node Molecular Interaction Graph ──
         self.inter_edge_embed = nn.Embedding(3, self.hidden_dim)
@@ -285,6 +332,7 @@ class IL_GAT_v7_Plus(nn.Module):
         batch_data: dict,
         override_mask_desc: float | None = None,
         override_zero_graph: bool = False,
+        override_shuffle_graph: bool = False,
         return_attention: bool = False,
         override_atom_embeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
         override_edge_embeds: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
@@ -303,6 +351,10 @@ class IL_GAT_v7_Plus(nn.Module):
             h_cat = self._encode_component(batch_data["cat"], mol_type_idx=0)
             h_ani = self._encode_component(batch_data["ani"], mol_type_idx=1)
             h_ref = self._encode_component(batch_data["ref"], mol_type_idx=2)
+
+        if override_shuffle_graph and B > 1:
+            perm = torch.roll(torch.arange(B, device=state.device), shifts=max(1, B // 2))
+            h_cat, h_ani, h_ref = h_cat[perm], h_ani[perm], h_ref[perm]
 
         h_cat_p, h_ani_p, h_ref_p = self._build_interaction_graph(
             h_cat, h_ani, h_ref, return_attention=return_attention

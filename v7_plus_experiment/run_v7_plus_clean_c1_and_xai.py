@@ -47,6 +47,7 @@ for p in (str(HERE), str(ROOT), str(ROOT / "GNN_for_property_prediction")):
 from Dataset_v6 import BASE_FEATURES, MODE_COND_DIM, IL_set_v6  # noqa: E402
 from Dataset_v7_plus import (  # noqa: E402
     DecoupledTriDatasetV7Plus,
+    build_all_hfc_split,
     build_clean_c1_split,
     build_mapped_1403_loro_split,
     get_v7_plus_dataloader,
@@ -59,7 +60,7 @@ from run_v7_plus_pilot import (  # noqa: E402
     run_single,
     set_seed,
 )
-from run_v7_plus_stage2 import compute_ensemble_metrics, load_1403_mapping  # noqa: E402
+from run_v7_plus_stage2 import compute_ensemble_metrics, load_1403_mapping, run_all_hfc_and_zeroshot  # noqa: E402
 
 ATOMIC_SYM = {5: "B", 6: "C", 7: "N", 8: "O", 9: "F", 15: "P", 16: "S", 17: "Cl", 35: "Br", 53: "I"}
 
@@ -342,11 +343,14 @@ def extract_ig_and_fidelity_for_run(
         ga_sum = torch.zeros_like(ha0)
         gr_sum = torch.zeros_like(hr0)
 
-        for k in range(1, ig_steps + 1):
-            alpha_k = (k - 0.5) / ig_steps
-            hc_k = (hc0 * alpha_k).detach().requires_grad_(True)
-            ha_k = (ha0 * alpha_k).detach().requires_grad_(True)
-            hr_k = (hr0 * alpha_k).detach().requires_grad_(True)
+        gl_nodes, gl_weights = np.polynomial.legendre.leggauss(ig_steps)
+        t_pts = 0.5 * (gl_nodes + 1.0)
+        w_pts = 0.5 * gl_weights
+
+        for alpha_k, w_k in zip(t_pts, w_pts):
+            hc_k = (hc0 * float(alpha_k)).detach().requires_grad_(True)
+            ha_k = (ha0 * float(alpha_k)).detach().requires_grad_(True)
+            hr_k = (hr0 * float(alpha_k)).detach().requires_grad_(True)
             out_k = model(
                 batch,
                 override_atom_embeds=(hc_k, ha_k, hr_k),
@@ -354,13 +358,13 @@ def extract_ig_and_fidelity_for_run(
             )
             loss_sum = out_k.sum()
             grads = torch.autograd.grad(loss_sum, (hc_k, ha_k, hr_k))
-            gc_sum += grads[0].detach()
-            ga_sum += grads[1].detach()
-            gr_sum += grads[2].detach()
+            gc_sum += grads[0].detach() * float(w_k)
+            ga_sum += grads[1].detach() * float(w_k)
+            gr_sum += grads[2].detach() * float(w_k)
 
-        ig_cat = (hc0 * (gc_sum / ig_steps)).sum(dim=-1).cpu().numpy()  # (N_cat_atoms,)
-        ig_ani = (ha0 * (ga_sum / ig_steps)).sum(dim=-1).cpu().numpy()
-        ig_ref = (hr0 * (gr_sum / ig_steps)).sum(dim=-1).cpu().numpy()
+        ig_cat = (hc0 * gc_sum).sum(dim=-1).cpu().numpy()  # (N_cat_atoms,)
+        ig_ani = (ha0 * ga_sum).sum(dim=-1).cpu().numpy()
+        ig_ref = (hr0 * gr_sum).sum(dim=-1).cpu().numpy()
 
         b_cat = batch["cat"].batch.cpu().numpy()
         b_ani = batch["ani"].batch.cpu().numpy()
@@ -504,9 +508,11 @@ def extract_ig_and_fidelity_for_run(
 
 def main():
     parser = argparse.ArgumentParser(description="Clean-C1 (Cation-OOD + V6 Baseline) & XAI Extraction")
+    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify"], default="clean_c1_xai")
     parser.add_argument("--c1_seeds", type=str, default="42,43,44,45,46")
     parser.add_argument("--xai_loro_seeds", type=str, default="42,43,44")
     parser.add_argument("--loro_refs", type=str, default="R32,R134a")
+    parser.add_argument("--hfc_seeds", type=str, default="42,43,44")
     parser.add_argument("--epoch", type=int, default=100)
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--batch_size", type=int, default=32)
@@ -517,8 +523,15 @@ def main():
     parser.add_argument("--num_threads", type=int, default=4)
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--output_dir", type=str, default="v7_plus_experiment/clean_c1_xai_results")
+    parser.add_argument("--output_dir", type=str, default="")
     args = parser.parse_args()
+
+    if not args.output_dir:
+        args.output_dir = (
+            "v7_plus_experiment/fix_verify_results"
+            if args.mode == "fix_verify"
+            else "v7_plus_experiment/clean_c1_xai_results"
+        )
 
     if not torch.cuda.is_available() or args.device == "cpu":
         torch.set_num_threads(args.num_threads)
@@ -539,24 +552,34 @@ def main():
 
     c1_seeds = [int(s.strip()) for s in args.c1_seeds.split(",") if s.strip()]
     loro_seeds = [int(s.strip()) for s in args.xai_loro_seeds.split(",") if s.strip()]
-    v7_cfgs = ["F1_Shared1p26M_Rat1P_LR5e4_MD15", "F4_Slim429k_Rat1P_LR5e4_MD25"]
+    hfc_seeds = [int(s.strip()) for s in args.hfc_seeds.split(",") if s.strip()]
+
+    if args.mode == "fix_verify":
+        v7_cfgs = ["F1Fix_Shared1p26M_SiLULNRes_MD15", "F4Fix_Slim429k_SiLULNRes_MD25"]
+        run_v6 = False
+        run_all_hfc = True
+    else:
+        v7_cfgs = ["F1_Shared1p26M_Rat1P_LR5e4_MD15", "F4_Slim429k_Rat1P_LR5e4_MD25"]
+        run_v6 = True
+        run_all_hfc = False
 
     mol_cache: dict = {}
     records: list[dict] = []
 
-    # ---- Part 1: Clean-C1 (V6_Henry + F1 + F4 across 5 seeds) ----
+    # ---- Part 1: Clean-C1 ----
     print(f"\n==================== TASK: Clean-C1 (tr={len(c1_split[0])}, va={len(c1_split[1])}, te={len(c1_split[2])}) ====================")
-    whole_v6_set = IL_set_v6(path=str(hfc_dir), args={"descriptor_mode": "Mreduced", "add_global": True, "edge_dim": 3})
-    for seed in c1_seeds:
-        records.append(run_v6_henry_clean_c1(seed, c1_split, whole_v6_set, meta_2739, args, out_base))
-        pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
+    if run_v6:
+        whole_v6_set = IL_set_v6(path=str(hfc_dir), args={"descriptor_mode": "Mreduced", "add_global": True, "edge_dim": 3})
+        for seed in c1_seeds:
+            records.append(run_v6_henry_clean_c1(seed, c1_split, whole_v6_set, meta_2739, args, out_base))
+            pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
 
     for cfg_name in v7_cfgs:
         for seed in c1_seeds:
             records.append(run_single("Clean-C1", cfg_name, PILOT_CONFIGS[cfg_name], seed, c1_split, raw_data, raw_label, meta_2739, mol_cache, args, out_base))
             pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
 
-    # ---- Part 2: LORO-R32 & LORO-R134a (F1 & F4 across 3 seeds, retaining .pth) ----
+    # ---- Part 2: LORO-R32 & LORO-R134a ----
     for tname, sp in loro_splits.items():
         print(f"\n==================== TASK: {tname} (tr={len(sp[0])}, va={len(sp[1])}, te={len(sp[2])}) ====================")
         for cfg_name in v7_cfgs:
@@ -564,10 +587,27 @@ def main():
                 records.append(run_single(tname, cfg_name, PILOT_CONFIGS[cfg_name], seed, sp, raw_data, raw_label, meta_2739, mol_cache, args, out_base))
                 pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
 
+    # ---- Part 2b (fix_verify): All-HFC -> HFO-1106 & Stage2-599 ----
+    if run_all_hfc:
+        ds4_dir = ROOT / "datasets" / "full_4444_v7"
+        raw_data_4444 = np.load(ds4_dir / "data.npy", allow_pickle=True)
+        raw_label_4444 = np.load(ds4_dir / "label.npy", allow_pickle=True)
+        meta_4444 = pd.read_csv(ds4_dir / "meta_info.csv")
+        hfc_sp = build_all_hfc_split(meta_4444)
+        print(f"\n==================== TASK: All-HFC -> HFO(1106) & Stage2(599) (tr={len(hfc_sp[0])}, va={len(hfc_sp[1])}) ====================")
+        for cfg_name in v7_cfgs:
+            for seed in hfc_seeds:
+                zs_recs = run_all_hfc_and_zeroshot(
+                    cfg_name, PILOT_CONFIGS[cfg_name], seed, hfc_sp,
+                    raw_data_4444, raw_label_4444, meta_4444, mol_cache, args, out_base,
+                )
+                records.extend(zs_recs)
+                pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
+
     df_raw = pd.DataFrame(records)
     df_raw.to_csv(out_base / "runs_raw.csv", index=False)
 
-    # Summary table (including V6_Henry vs F1 vs F4 on Clean-C1)
+    # Summary table
     sum_rows = []
     for (tname, cname), grp in df_raw.groupby(["task", "config"], sort=False):
         seeds_used = grp["seed"].astype(int).tolist()
@@ -584,14 +624,15 @@ def main():
             "test_r2_clip_mean": float(grp["test_r2_clip"].mean()),
             "viol_total": int((grp["viol_lt0"] + grp["viol_gt1"]).sum()),
             "graph_reliance_mean": float(grp["graph_reliance_ratio"].mean()) if grp["graph_reliance_ratio"].notna().any() else float("nan"),
+            "true_graph_rel_mean": float(grp["true_graph_reliance_ratio"].mean()) if "true_graph_reliance_ratio" in grp.columns and grp["true_graph_reliance_ratio"].notna().any() else float("nan"),
         }
         r.update(compute_ensemble_metrics(out_base, tname, cname, seeds_used))
         sum_rows.append(r)
     sum_df = pd.DataFrame(sum_rows)
     sum_df.to_csv(out_base / "summary_mean_sd.csv", index=False)
 
-    # ---- Part 3: XAI Extraction for F1 & F4 across Clean-C1, LORO-R32, LORO-R134a ----
-    print("\n==================== XAI EXTRACTION (Inter-Attention + 24-Step IG + R_faith) ====================")
+    # ---- Part 3: XAI Extraction + Encoder Health Probe ----
+    print(f"\n==================== XAI EXTRACTION & ENCODER HEALTH PROBE (IG_steps={args.ig_steps}) ====================")
     device = torch.device("cuda" if args.device == "cuda" and torch.cuda.is_available() else "cpu")
     xai_dir = out_base / "xai_outputs"
     xai_dir.mkdir(parents=True, exist_ok=True)
@@ -607,13 +648,28 @@ def main():
             ds_tr_meta = DecoupledTriDatasetV7Plus(raw_data, raw_label, tr_idx[:1], feature_mode=cfg["feature_mode"], mol_cache=mol_cache)
             ds_te = DecoupledTriDatasetV7Plus(raw_data, raw_label, te_idx, feature_mode=cfg["feature_mode"], mol_cache=mol_cache)
             seed_attns, seed_ig_samples, seed_ig_atoms = [], [], []
+            hc_stds, ha_stds, hr_stds, shuf_dys = [], [], [], []
             for seed in tseeds:
                 run_dir = out_base / tname / f"{cfg_name}_seed{seed}"
                 ds_te.apply_scalers(run_dir / "scalers.pkl")
                 te_loader = get_v7_plus_dataloader(ds_te, batch_size=args.batch_size, shuffle=False)
+                full_loader = get_v7_plus_dataloader(ds_te, batch_size=len(ds_te), shuffle=False)
 
                 model = IL_GAT_v7_Plus({**cfg, "state_dim": ds_tr_meta.state_dim, "desc_dim": ds_tr_meta.desc_dim, "dropout_rate": 0.2}).to(device)
                 model.load_state_dict(torch.load(run_dir / "best_model.pth", map_location=device))
+                model.eval()
+
+                # Encoder liveness / non-collapse check
+                with torch.no_grad():
+                    fb = next(iter(full_loader))
+                    for k in ("cat", "ani", "ref", "state", "desc", "p_raw", "pr_raw", "label"):
+                        fb[k] = fb[k].to(device)
+                    hc_stds.append(float(model._encode_component(fb["cat"], 0).std(dim=0).mean().item()))
+                    ha_stds.append(float(model._encode_component(fb["ani"], 1).std(dim=0).mean().item()))
+                    hr_stds.append(float(model._encode_component(fb["ref"], 2).std(dim=0).mean().item()))
+                    y_f = model(fb)
+                    y_s = model(fb, override_shuffle_graph=True)
+                    shuf_dys.append(float(torch.abs(y_f - y_s).mean().item()))
 
                 adf = extract_inter_attention_for_run(model, te_loader, meta_te, device)
                 adf["seed"] = seed
@@ -626,8 +682,9 @@ def main():
                 seed_ig_atoms.append(atdf)
                 faith_rows.append({"task": tname, "config": cfg_name, "seed": seed, **fdict})
                 print(
-                    f"  [XAI] {tname} | {cfg_name} | s{seed}: R_share_A={adf['R_share_A'].mean():.3f} | "
-                    f"IG_comp_rel={fdict['completeness_rel_err']*100:.2f}% | R_faith={fdict['R_faith']:.2f}x"
+                    f"  [XAI] {tname} | {cfg_name} | s{seed}: R_share_A={adf['R_share_A'].mean():.3f} (sd={adf['R_share_A'].std():.4f}) | "
+                    f"std(hc/ha/hr)=({hc_stds[-1]:.3f}/{ha_stds[-1]:.3f}/{hr_stds[-1]:.3f}) | "
+                    f"dy_shuf={shuf_dys[-1]:.4f} | R_faith={fdict['R_faith']:.2f}x"
                 )
 
             all_attn = pd.concat(seed_attns, ignore_index=True)
@@ -639,7 +696,12 @@ def main():
             attn_summaries.append({
                 "task": tname,
                 "config": cfg_name,
+                "std_hc": float(np.mean(hc_stds)),
+                "std_ha": float(np.mean(ha_stds)),
+                "std_hr": float(np.mean(hr_stds)),
+                "dy_graph_shuffle": float(np.mean(shuf_dys)),
                 "R_share_A_mean": float(all_attn["R_share_A"].mean()),
+                "R_share_A_std": float(all_attn["R_share_A"].std()),
                 "R_share_C_mean": float(all_attn["R_share_C"].mean()),
                 "ratio_AR_to_CR_mean": float(all_attn["ratio_AR_to_CR"].mean()),
                 "pair_CA_sym_mean": float(all_attn["pair_CA_sym"].mean()),
@@ -670,10 +732,10 @@ def main():
     # Render Markdown report
     faith_agg = faith_df.groupby(["task", "config"], as_index=False, sort=False).mean(numeric_only=True)
     md = [
-        "# V7-Plus Clean-C1 (Cation-OOD) & XAI Report\n",
-        "## 1. Performance Summary (V6-Henry vs F1 vs F4)\n",
+        f"# V7-Plus Report (mode={args.mode})\n",
+        "## 1. Performance Summary\n",
         "```text\n" + sum_df.to_string(index=False, float_format=lambda x: f"{x:.4f}") + "\n```\n",
-        "## 2. Intermolecular Attention & Component IG Share\n",
+        "## 2. Encoder Health, Intermolecular Attention & Component IG Share\n",
         "```text\n" + attn_sum_df.to_string(index=False, float_format=lambda x: f"{x:.4f}") + "\n```\n",
         "## 3. Integrated Gradients Completeness & Deletion Faithfulness (`R_faith`)\n",
         "```text\n" + faith_agg.to_string(index=False, float_format=lambda x: f"{x:.4f}") + "\n```\n",

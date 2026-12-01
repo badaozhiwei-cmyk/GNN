@@ -333,6 +333,65 @@ PILOT_CONFIGS = {
         "warmup_epochs": 3,
         "min_epoch": 10,
     },
+    # ---- Healthy Graph Fix (SiLU + LayerNorm + Residual in _MolGATStack) ----
+    "F1Fix_Shared1p26M_SiLULNRes_MD15": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": False,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "mol_act": "silu",
+        "mol_norm": "layernorm",
+        "mol_residual": True,
+        "inter_act": "silu",
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.15,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
+    "F4Fix_Slim429k_SiLULNRes_MD25": {
+        "feature_mode": "mreduced_12",
+        "share_encoder": True,
+        "emb_dim": 128,
+        "enc_dims": (128, 256, 128),
+        "heads": 4,
+        "concat": True,
+        "norm_type": "layernorm",
+        "init_embeddings": "xavier",
+        "inter_add_self_loops": False,
+        "mol_act": "silu",
+        "mol_norm": "layernorm",
+        "mol_residual": True,
+        "inter_act": "silu",
+        "fusion_mode": "balanced",
+        "fusion_graph_dim": 64,
+        "fusion_state_dim": 32,
+        "fusion_desc_dim": 32,
+        "head_mlp_dims": (256, 128),
+        "head_dropouts": (0.2, 0.1),
+        "head_type": "rational_1p",
+        "desc_dropout_p": 0.25,
+        "inverted_moddrop": True,
+        "weight_decay": 1e-4,
+        "grad_clip": 1.0,
+        "lr": 5e-4,
+        "warmup_epochs": 3,
+        "min_epoch": 10,
+    },
 }
 
 
@@ -412,7 +471,7 @@ def evaluate_with_reliance(model: IL_GAT_v7_Plus, loader, criterion, device, met
     total_loss = 0.0
     n_total = 0
     preds, targets = [], []
-    dy_graph, dy_desc = [], []
+    dy_graph, dy_graph_shuf, dy_desc = [], [], []
 
     with torch.no_grad():
         for batch in loader:
@@ -432,6 +491,9 @@ def evaluate_with_reliance(model: IL_GAT_v7_Plus, loader, criterion, device, met
             if compute_reliance:
                 out_ng = model(batch, override_zero_graph=True)
                 dy_graph.append(torch.abs(out - out_ng).cpu().numpy())
+                if bs > 1:
+                    out_sg = model(batch, override_shuffle_graph=True)
+                    dy_graph_shuf.append(torch.abs(out - out_sg).cpu().numpy())
                 if model.desc_dim > 0:
                     out_nd = model(batch, override_mask_desc=0.0)
                     dy_desc.append(torch.abs(out - out_nd).cpu().numpy())
@@ -452,13 +514,17 @@ def evaluate_with_reliance(model: IL_GAT_v7_Plus, loader, criterion, device, met
         g_arr = np.concatenate(dy_graph).reshape(-1)
         metrics["dy_graph_mean"] = float(np.mean(g_arr))
         metrics["dy_graph_median"] = float(np.median(g_arr))
+        s_mean = float(np.mean(np.concatenate(dy_graph_shuf))) if dy_graph_shuf else 0.0
+        metrics["dy_graph_shuffle_mean"] = s_mean
         if dy_desc:
             d_arr = np.concatenate(dy_desc).reshape(-1)
             metrics["dy_desc_mean"] = float(np.mean(d_arr))
             metrics["graph_reliance_ratio"] = float(metrics["dy_graph_mean"] / (metrics["dy_graph_mean"] + metrics["dy_desc_mean"] + 1e-12))
+            metrics["true_graph_reliance_ratio"] = float(s_mean / (s_mean + metrics["dy_desc_mean"] + 1e-12))
         else:
             metrics["dy_desc_mean"] = 0.0
             metrics["graph_reliance_ratio"] = 1.0
+            metrics["true_graph_reliance_ratio"] = 1.0
     return metrics, out_df
 
 
@@ -629,8 +695,10 @@ def run_single(
         "viol_gt1": te_m["viol_gt1"],
         "max_pred": round(te_m["max_pred"], 4),
         "dy_graph_mean": round(te_m.get("dy_graph_mean", 0.0), 5),
+        "dy_graph_shuffle_mean": round(te_m.get("dy_graph_shuffle_mean", 0.0), 5),
         "dy_desc_mean": round(te_m.get("dy_desc_mean", 0.0), 5),
         "graph_reliance_ratio": round(te_m.get("graph_reliance_ratio", 0.0), 4),
+        "true_graph_reliance_ratio": round(te_m.get("true_graph_reliance_ratio", 0.0), 4),
         **extra_diag,
     }
     if model.res_alpha is not None:

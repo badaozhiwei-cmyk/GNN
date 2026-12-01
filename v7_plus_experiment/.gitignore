@@ -11,5 +11,7 @@ stage2_batch*_results/
 stage2_smoke/
 clean_c1_xai_results/
 clean_c1_smoke/
+fix_verify_results/
+fix_verify_smoke/
 kaggle_pack/
 output_results/

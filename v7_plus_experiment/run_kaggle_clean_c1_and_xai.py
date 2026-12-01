@@ -38,23 +38,34 @@ def ensure_pyg():
 
 
 def main():
-    default_out = "v7_plus_experiment/clean_c1_xai_results" if IN_SUBDIR else "clean_c1_xai_results"
-    parser = argparse.ArgumentParser(description="Kaggle GPU Orchestrator for Clean-C1 + XAI")
+    parser = argparse.ArgumentParser(description="Kaggle GPU Orchestrator for Clean-C1 + XAI / Fix Verify")
+    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify"], default="clean_c1_xai")
     parser.add_argument("--c1_seeds", type=str, default="42,43,44,45,46")
     parser.add_argument("--xai_loro_seeds", type=str, default="42,43,44")
     parser.add_argument("--loro_refs", type=str, default="R32,R134a")
+    parser.add_argument("--hfc_seeds", type=str, default="42,43,44")
     parser.add_argument("--epoch", type=int, default=100)
     parser.add_argument("--patience", type=int, default=15)
     parser.add_argument("--batch_size", type=int, default=32)
     parser.add_argument("--ig_steps", type=int, default=32)
-    parser.add_argument("--output_dir", type=str, default=default_out)
-    parser.add_argument("--zip_name", type=str, default="v7_plus_clean_c1_and_xai_results.zip")
+    parser.add_argument("--output_dir", type=str, default="")
+    parser.add_argument("--zip_name", type=str, default="")
     parser.add_argument("--no_include_ckpts", action="store_true", help="Exclude .pth checkpoints if smaller zip needed")
     parser.add_argument("--no_resume", action="store_true")
     args = parser.parse_args()
 
+    if not args.output_dir:
+        base_folder = "fix_verify_results" if args.mode == "fix_verify" else "clean_c1_xai_results"
+        args.output_dir = f"v7_plus_experiment/{base_folder}" if IN_SUBDIR else base_folder
+    if not args.zip_name:
+        args.zip_name = (
+            "v7_plus_fix_verify_results.zip"
+            if args.mode == "fix_verify"
+            else "v7_plus_clean_c1_and_xai_results.zip"
+        )
+
     print("=" * 80)
-    print("  V7-PLUS CLEAN-C1 (V6 vs F1 vs F4) & XAI EXTRACTION — KAGGLE RUNNER")
+    print(f"  V7-PLUS RUNNER (MODE={args.mode}) — KAGGLE GPU")
     print(f"  REPO_ROOT: {REPO_ROOT}")
     print("=" * 80)
     ensure_pyg()
@@ -67,9 +78,11 @@ def main():
     t0 = time.time()
     cmd = [
         sys.executable, str(HERE / "run_v7_plus_clean_c1_and_xai.py"),
+        "--mode", args.mode,
         "--c1_seeds", args.c1_seeds,
         "--xai_loro_seeds", args.xai_loro_seeds,
         "--loro_refs", args.loro_refs,
+        "--hfc_seeds", args.hfc_seeds,
         "--epoch", str(args.epoch),
         "--patience", str(args.patience),
         "--batch_size", str(args.batch_size),
