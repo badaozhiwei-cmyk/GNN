@@ -13,5 +13,6 @@ clean_c1_xai_results/
 clean_c1_smoke/
 fix_verify_results/
 fix_verify_smoke/
+v6_ood_bench_results/
 kaggle_pack/
 output_results/

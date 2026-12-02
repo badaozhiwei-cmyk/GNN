@@ -39,7 +39,7 @@ def ensure_pyg():
 
 def main():
     parser = argparse.ArgumentParser(description="Kaggle GPU Orchestrator for Clean-C1 + XAI / Fix Verify")
-    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify"], default="clean_c1_xai")
+    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify", "v6_ood_bench"], default="clean_c1_xai")
     parser.add_argument("--c1_seeds", type=str, default="42,43,44,45,46")
     parser.add_argument("--xai_loro_seeds", type=str, default="42,43,44")
     parser.add_argument("--loro_refs", type=str, default="R32,R134a")
@@ -55,14 +55,16 @@ def main():
     args = parser.parse_args()
 
     if not args.output_dir:
-        base_folder = "fix_verify_results" if args.mode == "fix_verify" else "clean_c1_xai_results"
+        base_folder = {
+            "fix_verify": "fix_verify_results",
+            "v6_ood_bench": "v6_ood_bench_results",
+        }.get(args.mode, "clean_c1_xai_results")
         args.output_dir = f"v7_plus_experiment/{base_folder}" if IN_SUBDIR else base_folder
     if not args.zip_name:
-        args.zip_name = (
-            "v7_plus_fix_verify_results.zip"
-            if args.mode == "fix_verify"
-            else "v7_plus_clean_c1_and_xai_results.zip"
-        )
+        args.zip_name = {
+            "fix_verify": "v7_plus_fix_verify_results.zip",
+            "v6_ood_bench": "v7_plus_v6_ood_bench_results.zip",
+        }.get(args.mode, "v7_plus_clean_c1_and_xai_results.zip")
 
     print("=" * 80)
     print(f"  V7-PLUS RUNNER (MODE={args.mode}) — KAGGLE GPU")

@@ -48,7 +48,10 @@ from Dataset_v6 import BASE_FEATURES, MODE_COND_DIM, IL_set_v6  # noqa: E402
 from Dataset_v7_plus import (  # noqa: E402
     DecoupledTriDatasetV7Plus,
     build_all_hfc_split,
+    build_clean_b1_split,
+    build_clean_b2_split,
     build_clean_c1_split,
+    build_clean_l2_split,
     build_mapped_1403_loro_split,
     get_v7_plus_dataloader,
 )
@@ -72,10 +75,10 @@ def run_v6_henry_clean_c1(
     meta_2739: pd.DataFrame,
     args,
     out_base: Path,
+    task_name: str = "Clean-C1",
 ) -> dict:
-    """Train exact Model_v6 + Henry-Head on Clean-C1 indices and save .pth + scalers + predictions."""
+    """Train exact Model_v6 + Henry-Head on Clean OOD indices and save .pth + scalers + predictions."""
     cfg_name = "V6_Henry_Mreduced"
-    task_name = "Clean-C1"
     run_dir = out_base / task_name / f"{cfg_name}_seed{seed}"
     manifest_path = run_dir / "manifest.json"
     if getattr(args, "resume", False) and manifest_path.is_file() and (run_dir / "test_predictions.csv").is_file():
@@ -508,7 +511,7 @@ def extract_ig_and_fidelity_for_run(
 
 def main():
     parser = argparse.ArgumentParser(description="Clean-C1 (Cation-OOD + V6 Baseline) & XAI Extraction")
-    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify"], default="clean_c1_xai")
+    parser.add_argument("--mode", choices=["clean_c1_xai", "fix_verify", "v6_ood_bench"], default="clean_c1_xai")
     parser.add_argument("--c1_seeds", type=str, default="42,43,44,45,46")
     parser.add_argument("--xai_loro_seeds", type=str, default="42,43,44")
     parser.add_argument("--loro_refs", type=str, default="R32,R134a")
@@ -527,11 +530,10 @@ def main():
     args = parser.parse_args()
 
     if not args.output_dir:
-        args.output_dir = (
-            "v7_plus_experiment/fix_verify_results"
-            if args.mode == "fix_verify"
-            else "v7_plus_experiment/clean_c1_xai_results"
-        )
+        args.output_dir = {
+            "fix_verify": "v7_plus_experiment/fix_verify_results",
+            "v6_ood_bench": "v7_plus_experiment/v6_ood_bench_results",
+        }.get(args.mode, "v7_plus_experiment/clean_c1_xai_results")
 
     if not torch.cuda.is_available() or args.device == "cpu":
         torch.set_num_threads(args.num_threads)
@@ -553,6 +555,44 @@ def main():
     c1_seeds = [int(s.strip()) for s in args.c1_seeds.split(",") if s.strip()]
     loro_seeds = [int(s.strip()) for s in args.xai_loro_seeds.split(",") if s.strip()]
     hfc_seeds = [int(s.strip()) for s in args.hfc_seeds.split(",") if s.strip()]
+
+    if args.mode == "v6_ood_bench":
+        whole_v6_set = IL_set_v6(path=str(hfc_dir), args={"descriptor_mode": "Mreduced", "add_global": True, "edge_dim": 3})
+        ood_splits = {
+            "Clean-B1": build_clean_b1_split(ROOT, meta_2739),
+            "Clean-B2": build_clean_b2_split(ROOT, meta_2739),
+            "Clean-L2": build_clean_l2_split(ROOT, meta_2739),
+        }
+        for tname, sp in ood_splits.items():
+            print(f"\n==================== TASK: {tname} V6_Henry (tr={len(sp[0])}, va={len(sp[1])}, te={len(sp[2])}) ====================")
+            for seed in c1_seeds:
+                records.append(run_v6_henry_clean_c1(seed, sp, whole_v6_set, meta_2739, args, out_base, task_name=tname))
+                pd.DataFrame(records).to_csv(out_base / "runs_raw.csv", index=False)
+        df_raw = pd.DataFrame(records)
+        df_raw.to_csv(out_base / "runs_raw.csv", index=False)
+        sum_rows = []
+        for (tname, cname), grp in df_raw.groupby(["task", "config"], sort=False):
+            seeds_used = grp["seed"].astype(int).tolist()
+            r = {
+                "task": tname, "config": cname, "n_seeds": len(grp), "n_params": int(grp["n_params"].iloc[0]),
+                "test_mae_raw_mean": float(grp["test_mae_raw"].mean()),
+                "test_mae_raw_std": float(grp["test_mae_raw"].std(ddof=1)) if len(grp) > 1 else 0.0,
+                "test_r2_raw_mean": float(grp["test_r2_raw"].mean()),
+                "test_r2_raw_std": float(grp["test_r2_raw"].std(ddof=1)) if len(grp) > 1 else 0.0,
+                "test_mae_clip_mean": float(grp["test_mae_clip"].mean()),
+                "test_r2_clip_mean": float(grp["test_r2_clip"].mean()),
+                "viol_total": int((grp["viol_lt0"] + grp["viol_gt1"]).sum()),
+            }
+            r.update(compute_ensemble_metrics(out_base, tname, cname, seeds_used))
+            sum_rows.append(r)
+        sum_df = pd.DataFrame(sum_rows)
+        sum_df.to_csv(out_base / "summary_mean_sd.csv", index=False)
+        (out_base / "clean_c1_and_xai_report.md").write_text(
+            "# V6_Henry Clean-B1/B2/L2 Benchmark\n\n```text\n" + sum_df.to_string(index=False, float_format=lambda x: f"{x:.4f}") + "\n```\n",
+            encoding="utf-8",
+        )
+        print(f"\nSaved V6 OOD benchmark outputs to {out_base}")
+        return
 
     if args.mode == "fix_verify":
         v7_cfgs = ["F1Fix_Shared1p26M_SiLULNRes_MD15", "F4Fix_Slim429k_SiLULNRes_MD25"]
