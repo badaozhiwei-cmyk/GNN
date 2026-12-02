@@ -556,6 +556,9 @@ def main():
     loro_seeds = [int(s.strip()) for s in args.xai_loro_seeds.split(",") if s.strip()]
     hfc_seeds = [int(s.strip()) for s in args.hfc_seeds.split(",") if s.strip()]
 
+    mol_cache: dict = {}
+    records: list[dict] = []
+
     if args.mode == "v6_ood_bench":
         whole_v6_set = IL_set_v6(path=str(hfc_dir), args={"descriptor_mode": "Mreduced", "add_global": True, "edge_dim": 3})
         ood_splits = {
