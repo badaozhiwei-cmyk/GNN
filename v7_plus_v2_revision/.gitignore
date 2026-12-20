@@ -1,0 +1,5 @@
+_dryrun_pilot/
+v2_outputs_*/
+*.zip
+__pycache__/
+*.pyc

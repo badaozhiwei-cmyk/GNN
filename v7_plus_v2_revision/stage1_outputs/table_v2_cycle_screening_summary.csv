@@ -1,0 +1,6 @@
+benchmark,cycle_type,conditions,total_il_pairs,positive_delta_pass,gate_pass,industrial_tier1_pass,top1_pair,top1_metric
+Isobaric_R134a_0.40MPa,Standard Isobaric Thermal-Swing (P_gen = P_abs),298.15 K / 0.40 MPa -> 363.15 K / 0.40 MPa,391,391,391,231,[empy][MeSO4],2.41263361367224
+Isobaric_R32_0.40MPa,Standard Isobaric Thermal-Swing (P_gen = P_abs),298.15 K / 0.40 MPa -> 363.15 K / 0.40 MPa,391,391,354,142,[empy][MeSO4],14.93020181523299
+Pressurized_R134a_0.35to0.887MPa,Standard Pressurized Generator (P_gen > P_abs),298.15 K / 0.35 MPa -> 348.05 K / 0.887 MPa,391,391,391,231,[emim][OTf],0.4067080616950989
+Legacy_TSAPSA_R134a,TSA/PSA Combined Pressure-Swing Desorption (NOT standard cycle),298.15 K / 0.50 MPa -> 353.15 K / 0.20 MPa (P_gen < P_abs),391,391,389,230,[m-2-HEA][Cl],1.940973395193608
+Legacy_TSAPSA_R32,TSA/PSA Combined Pressure-Swing Desorption (NOT standard cycle),298.15 K / 0.80 MPa -> 353.15 K / 0.30 MPa (P_gen < P_abs),391,391,16,15,[pmpy][Cl],5.549364098305161
